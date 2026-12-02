@@ -1,8 +1,18 @@
 import asyncio
+import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 from telegram_mcp_server import server
+
+
+@pytest.fixture(autouse=True)
+def _download_root(monkeypatch, tmp_path):
+    """Confine TELEGRAM_DOWNLOAD_DIR to tmp_path for every test."""
+    monkeypatch.setenv("TELEGRAM_DOWNLOAD_DIR", str(tmp_path))
+    return tmp_path
 
 
 def _patch_client(monkeypatch, client):
@@ -98,7 +108,6 @@ def test_get_recent_media_rejects_unknown_kind():
 
 
 def test_download_media_returns_absolute_path_for_relative_dest(monkeypatch, tmp_path):
-    import os
     client = MagicMock()
     client.get_messages = AsyncMock(return_value=[_media_msg(1)])
     client.download_media = AsyncMock(side_effect=lambda m, file: file)
@@ -108,3 +117,36 @@ def test_download_media_returns_absolute_path_for_relative_dest(monkeypatch, tmp
     monkeypatch.chdir(tmp_path)
     out = asyncio.run(server.download_media("Arcanara", [1], dest_dir="media"))
     assert out and os.path.isabs(out[0]["path"])
+
+
+def _downloading_client(monkeypatch):
+    client = MagicMock()
+    client.get_messages = AsyncMock(return_value=[_media_msg(1)])
+    client.download_media = AsyncMock(side_effect=lambda m, file: file)
+    _patch_client(monkeypatch, client)
+    monkeypatch.setattr(server, "_resolve_entity",
+                        AsyncMock(return_value=SimpleNamespace(title="X")))
+    return client
+
+
+def test_download_dest_dir_traversal_refused(monkeypatch, tmp_path):
+    client = _downloading_client(monkeypatch)
+    with pytest.raises(server.TelegramMCPError, match="download dir"):
+        asyncio.run(server.download_media("X", [1], dest_dir="../escape"))
+    client.download_media.assert_not_awaited()
+    assert not (tmp_path.parent / "escape").exists()
+
+
+def test_download_dest_dir_absolute_outside_refused(monkeypatch, tmp_path_factory):
+    outside = tmp_path_factory.mktemp("elsewhere")
+    client = _downloading_client(monkeypatch)
+    with pytest.raises(server.TelegramMCPError, match="download dir"):
+        asyncio.run(server.get_recent_media("X", limit=5, dest_dir=str(outside)))
+    client.download_media.assert_not_awaited()
+
+
+def test_download_dest_dir_subdir_ok(monkeypatch, tmp_path):
+    _downloading_client(monkeypatch)
+    out = asyncio.run(server.download_media("X", [1], dest_dir="sub"))
+    assert out[0]["path"].startswith(str((tmp_path / "sub").resolve()) + os.sep)
+    assert (tmp_path / "sub").is_dir()
