@@ -1,6 +1,6 @@
 [project]
 name = "telegram-mcp-server"
-version = "0.1.0"
+version = "0.2.0"
 description = "MCP server for Telegram (MTProto/Telethon) — read chats, messages and media, send messages, via a user account"
 readme = "README.md"
 requires-python = ">=3.10"
