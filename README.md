@@ -26,6 +26,7 @@ lokal halten, `chmod 600`, nie committen.
    # optional:
    export TELEGRAM_SESSION="$HOME/.telegram-mcp/telegram.session"
    export TELEGRAM_DOWNLOAD_DIR="$HOME/Downloads/telegram-mcp"
+   export TELEGRAM_SEND_DIR="$HOME/Downloads/telegram-mcp-outbox"
    ```
 4. Einmalig einloggen (erzeugt die Session-Datei, fragt Code + ggf. 2FA):
    ```bash
@@ -43,7 +44,7 @@ claude mcp add telegram \
 ```
 Die `-e`-Flags sind nötig, weil ein von Claude Code gestarteter MCP-Server die
 Shell-`export`s aus dem Setup NICHT erbt. Alternativ die `env`-Sektion in der
-MCP-Konfiguration nutzen. `TELEGRAM_DOWNLOAD_DIR` optional per weiterem `-e` setzen.
+MCP-Konfiguration nutzen. `TELEGRAM_DOWNLOAD_DIR` und `TELEGRAM_SEND_DIR` optional per weiterem `-e` setzen.
 Nach dem Registrieren eine neue Claude-Code-Session starten, damit der Server erscheint.
 
 ## Tools
@@ -54,13 +55,31 @@ Nach dem Registrieren eine neue Claude-Code-Session starten, damit der Server er
 | `list_chats(query?, limit)` | Chats auflisten (Gruppe/Kanal/DM) |
 | `get_messages(chat, limit, before_id?, search?)` | Nachrichten eines Chats lesen |
 | `search_messages(query, chat?, limit)` | Nachrichten suchen (global oder im Chat) |
-| `download_media(chat, message_ids[], dest_dir?)` | Medien gezielter Nachrichten laden |
-| `get_recent_media(chat, limit, kind?, dest_dir?)` | Letzte N Medien eines Chats laden |
+| `download_media(chat, message_ids[], dest_dir?)` | Medien gezielter Nachrichten laden (`dest_dir` relativ zu `TELEGRAM_DOWNLOAD_DIR`) |
+| `get_recent_media(chat, limit, kind?, dest_dir?)` | Letzte N Medien eines Chats laden (`dest_dir` relativ zu `TELEGRAM_DOWNLOAD_DIR`) |
 | `send_message(chat, text)` | Textnachricht senden |
-| `send_file(chat, file_path, caption?)` | Datei/Bild senden |
+| `send_file(chat, file_path, caption?)` | Datei/Bild aus `TELEGRAM_SEND_DIR` senden |
 
 `chat` akzeptiert Chat-id, `@username` oder (Teil-)Titel; bei mehrdeutigem Titel
 kommt ein Fehler mit den Treffern statt einer Rate-Auflösung.
+
+## Dateisystem-Grenzen
+
+- **`send_file` verschickt nur Dateien aus `TELEGRAM_SEND_DIR`**
+  (Default `~/Downloads/telegram-mcp-outbox`, wird bei Bedarf mit `0700` angelegt).
+  Der Pfad wird vorher vollständig aufgelöst; ein Symlink im Outbox-Ordner, der
+  nach draußen zeigt, wird nach seinem Ziel beurteilt und abgelehnt. Wer etwas
+  senden will, legt die Datei zuerst in den Outbox-Ordner.
+- **Session-Daten werden nie verschickt**: die Session-Datei, ihr ganzer
+  Ordner und die prozesseigenen Session-Kopien (`telegram-mcp-session-*`) sind
+  gesperrt, auch wenn `TELEGRAM_SEND_DIR` sie umfasst. ⚠️ Liegt die Session
+  direkt in einem breiten Ordner (z. B. `$HOME`), ist damit alles darunter
+  gesperrt; die Session gehört in einen eigenen Ordner wie `~/.telegram-mcp/`.
+- **Downloads landen nur in `TELEGRAM_DOWNLOAD_DIR`**: `dest_dir` ist ein
+  Unterordner davon (`"sub"`); `..`, absolute Pfade außerhalb und Symlinks nach
+  draußen werden abgelehnt.
+- Nachrichtentexte stammen von Dritten. Der Server erklärt sie dem Modell per
+  MCP-`instructions` ausdrücklich zu Daten, nicht zu Anweisungen.
 
 `get_messages`/`search_messages` liefern pro Nachricht auch `chat_id` mit —
 Treffer aus der globalen Suche sind damit direkt in weiteren Tool-Aufrufen
