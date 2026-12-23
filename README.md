@@ -13,7 +13,7 @@ lokal halten, `chmod 600`, nie committen.
 ## Setup
 
 1. API-Credentials auf https://my.telegram.org (API development tools) erzeugen.
-2. Repo installieren (venv + editierbar; Python ≥3.10):
+2. Repo installieren (venv + editierbar; Python ≥3.11):
    ```bash
    python3 -m venv .venv
    .venv/bin/pip install -e .
