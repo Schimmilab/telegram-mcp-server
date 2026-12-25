@@ -1,2 +1,2 @@
-fastmcp==4.2.10
+fastmcp==4.2.11
 telethon==1.46.0
