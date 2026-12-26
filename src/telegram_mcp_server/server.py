@@ -16,12 +16,13 @@ import sqlite3
 import sys
 import tempfile
 import unicodedata
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
 from fastmcp import FastMCP
 from telethon import TelegramClient
-from telethon.tl.functions.messages import SearchGlobalRequest
+from telethon.tl.functions.messages import DeleteScheduledMessagesRequest, SearchGlobalRequest
 from telethon.tl.types import InputMessagesFilterEmpty, InputPeerEmpty
 
 logging.basicConfig(level=logging.INFO, stream=sys.stderr)
@@ -530,23 +531,92 @@ async def get_recent_media(
 
 # --- Write tools -------------------------------------------------------------
 
+# Telegram sends at once when the time is only seconds away, and refuses
+# anything more than a year ahead.
+_SCHEDULE_MIN = timedelta(seconds=60)
+_SCHEDULE_MAX = timedelta(days=365)
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _parse_schedule(value: Any, now: datetime) -> datetime:
+    """Parse an ISO 8601 date and time into an aware UTC datetime.
+
+    A value without an offset is local time of this machine. It must be
+    converted here: Telethon reads a naive datetime as UTC and would send at
+    the wrong hour without any error.
+    """
+    text = value.strip() if isinstance(value, str) else ""
+    if not re.match(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", text):
+        raise TelegramMCPError(
+            f"schedule_at must be a date and time like 2026-12-26T16:35, got {value!r}"
+        )
+    try:
+        when = datetime.fromisoformat(text)
+    except ValueError:
+        raise TelegramMCPError(f"schedule_at is not a valid date and time: {value!r}")
+    if when.tzinfo is None:
+        # Both readings differ in the hour a clock change skips or repeats.
+        if when.replace(fold=0).astimezone().utcoffset() != when.replace(fold=1).astimezone().utcoffset():
+            raise TelegramMCPError(
+                f"{text} falls into a clock change — add the offset, e.g. {text}+01:00"
+            )
+    when = when.astimezone(timezone.utc)
+    if when < now + _SCHEDULE_MIN:
+        raise TelegramMCPError(f"schedule_at must be at least one minute ahead: {_local_iso(when)}")
+    if when > now + _SCHEDULE_MAX:
+        raise TelegramMCPError(f"schedule_at must be within 365 days: {_local_iso(when)}")
+    return when
+
+
+def _local_iso(when: datetime) -> str:
+    return when.astimezone().isoformat()
+
+
+def _scheduled_result(sent: Any, when: datetime) -> dict[str, Any]:
+    """Result of a scheduled send. A missing reply is reported, not raised:
+    the message may be queued, and an error would invite a second send."""
+    out: dict[str, Any] = {
+        "sent": False,
+        "scheduled": True,
+        "scheduled_for": _local_iso(when),
+        "message_id": getattr(sent, "id", None),
+    }
+    if sent is None:
+        out["note"] = "Telegram returned no message — check with list_scheduled before retrying."
+    return out
+
+
 @mcp.tool()
-async def send_message(chat: Any, text: str) -> dict[str, Any]:
+async def send_message(chat: Any, text: str, schedule_at: Optional[str] = None) -> dict[str, Any]:
     """Send a text message to a chat as the logged-in user.
 
     This is a real, irreversible send, visible to the chat's members, and
     cannot be recalled via this API — confirm the chat and text before calling.
 
+    With `schedule_at`, Telegram's servers send it later, even if this machine
+    is off. Nothing is checked again at that time, so confirm the time as well.
+    Undo before then with cancel_scheduled.
+
     Args:
         chat: Chat id/@username/title.
         text: Non-empty message text.
+        schedule_at: Optional ISO date and time, e.g. "2026-12-26T16:35". Without
+            an offset it is local time. One minute to 365 days ahead.
 
-    Returns {"sent": True, "message_id": <id>}.
+    Returns {"sent": True, "message_id": <id>}, or with `schedule_at`
+    {"sent": False, "scheduled": True, "scheduled_for": <local time>, "message_id": <id>};
+    that id is only valid for list_scheduled / cancel_scheduled.
     """
     if not text or not text.strip():
         raise TelegramMCPError("text must not be empty")
+    when = None if schedule_at is None else _parse_schedule(schedule_at, _utcnow())
     client = await _get_client()
     entity = await _resolve_entity(client, chat)
+    if when is not None:
+        return _scheduled_result(await client.send_message(entity, text, schedule=when), when)
     sent = await client.send_message(entity, text)
     return {"sent": True, "message_id": sent.id}
 
@@ -586,11 +656,20 @@ def _resolve_sendable(file_path: str) -> Path:
 
 
 @mcp.tool()
-async def send_file(chat: Any, file_path: str, caption: Optional[str] = None) -> dict[str, Any]:
+async def send_file(
+    chat: Any,
+    file_path: str,
+    caption: Optional[str] = None,
+    schedule_at: Optional[str] = None,
+) -> dict[str, Any]:
     """Send a local file (image/document) to a chat as the logged-in user.
 
     This is a real, irreversible send, visible to the chat's members, and
     cannot be recalled via this API — confirm the chat and file before calling.
+
+    With `schedule_at`, Telegram's servers send it later, even if this machine
+    is off. Nothing is checked again at that time, so confirm the time as well.
+    Undo before then with cancel_scheduled.
 
     Args:
         chat: Chat id/@username/title.
@@ -598,14 +677,73 @@ async def send_file(chat: Any, file_path: str, caption: Optional[str] = None) ->
             (default ~/Downloads/telegram-mcp-outbox). Files elsewhere,
             symlinks pointing out of it and session data are refused.
         caption: Optional caption text.
+        schedule_at: Optional ISO date and time, e.g. "2026-12-26T16:35". Without
+            an offset it is local time. One minute to 365 days ahead.
 
-    Returns {"sent": True, "message_id": <id>}.
+    Returns {"sent": True, "message_id": <id>}, or with `schedule_at`
+    {"sent": False, "scheduled": True, "scheduled_for": <local time>, "message_id": <id>};
+    that id is only valid for list_scheduled / cancel_scheduled.
     """
+    when = None if schedule_at is None else _parse_schedule(schedule_at, _utcnow())
     p = _resolve_sendable(file_path)
     client = await _get_client()
     entity = await _resolve_entity(client, chat)
+    if when is not None:
+        return _scheduled_result(
+            await client.send_file(entity, str(p), caption=caption, schedule=when), when
+        )
     sent = await client.send_file(entity, str(p), caption=caption)
     return {"sent": True, "message_id": sent.id}
+
+
+async def _get_scheduled(client: Any, entity: Any) -> list[Any]:
+    return [m for m in await client.get_messages(entity, scheduled=True) if m is not None]
+
+
+@mcp.tool()
+async def list_scheduled(chat: Any) -> list[dict[str, Any]]:
+    """List your messages in a chat that are scheduled but not sent yet.
+
+    Args:
+        chat: Chat id/@username/title.
+
+    Returns message dicts with scheduled_for (local time) instead of date.
+    The ids are only valid for cancel_scheduled, not for other tools.
+    """
+    client = await _get_client()
+    entity = await _resolve_entity(client, chat)
+    out = []
+    for m in await _get_scheduled(client, entity):
+        item = _format_message(m)
+        del item["date"]
+        item["scheduled_for"] = _local_iso(m.date)
+        out.append(item)
+    return out
+
+
+@mcp.tool()
+async def cancel_scheduled(chat: Any, message_ids: list[int]) -> dict[str, Any]:
+    """Cancel scheduled messages before they are sent. This deletes them.
+
+    Args:
+        chat: Chat id/@username/title.
+        message_ids: Ids from list_scheduled. If one of them is not scheduled
+            in this chat, nothing is cancelled.
+
+    Returns {"cancelled": [ids]}.
+    """
+    if not message_ids:
+        raise TelegramMCPError("message_ids must not be empty")
+    client = await _get_client()
+    entity = await _resolve_entity(client, chat)
+    unknown = set(message_ids) - {m.id for m in await _get_scheduled(client, entity)}
+    if unknown:
+        raise TelegramMCPError(f"not scheduled in this chat, nothing cancelled: {sorted(unknown)}")
+    await client(DeleteScheduledMessagesRequest(peer=entity, id=list(message_ids)))
+    left = set(message_ids) & {m.id for m in await _get_scheduled(client, entity)}
+    if left:
+        raise TelegramMCPError(f"still scheduled: {sorted(left)}")
+    return {"cancelled": list(message_ids)}
 
 
 def main() -> None:

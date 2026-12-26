@@ -57,11 +57,25 @@ Nach dem Registrieren eine neue Claude-Code-Session starten, damit der Server er
 | `search_messages(query, chat?, limit)` | Nachrichten suchen (global oder im Chat) |
 | `download_media(chat, message_ids[], dest_dir?)` | Medien gezielter Nachrichten laden (`dest_dir` relativ zu `TELEGRAM_DOWNLOAD_DIR`) |
 | `get_recent_media(chat, limit, kind?, dest_dir?)` | Letzte N Medien eines Chats laden (`dest_dir` relativ zu `TELEGRAM_DOWNLOAD_DIR`) |
-| `send_message(chat, text)` | Textnachricht senden |
-| `send_file(chat, file_path, caption?)` | Datei/Bild aus `TELEGRAM_SEND_DIR` senden |
+| `send_message(chat, text, schedule_at?)` | Textnachricht senden, optional zeitversetzt |
+| `send_file(chat, file_path, caption?, schedule_at?)` | Datei/Bild aus `TELEGRAM_SEND_DIR` senden, optional zeitversetzt |
+| `list_scheduled(chat)` | Geplante, noch nicht gesendete Nachrichten eines Chats |
+| `cancel_scheduled(chat, message_ids[])` | Geplante Nachrichten vor dem Versand zurückziehen |
 
 `chat` akzeptiert Chat-id, `@username` oder (Teil-)Titel; bei mehrdeutigem Titel
 kommt ein Fehler mit den Treffern statt einer Rate-Auflösung.
+
+## Zeitversetzt senden
+
+`schedule_at` nimmt Datum und Uhrzeit nach ISO 8601, z. B. `2026-12-26T16:35`.
+Ohne Zeitzone gilt die Ortszeit des Rechners. Erlaubt ist eine Minute bis
+365 Tage im Voraus.
+
+- Den Versand übernehmen Telegrams Server, der Rechner darf dabei aus sein.
+- Zum Sendezeitpunkt prüft niemand mehr, ob der Inhalt noch stimmt, etwa ob ein
+  verlinktes Video schon öffentlich ist. Bis dahin hilft `cancel_scheduled`.
+- Die IDs geplanter Nachrichten gelten nur für `list_scheduled` und
+  `cancel_scheduled`; nach dem Versand bekommt die Nachricht eine neue ID.
 
 ## Dateisystem-Grenzen
 
