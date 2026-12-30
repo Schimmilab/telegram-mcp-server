@@ -107,27 +107,50 @@ def _msg(i, text="t"):
     return SimpleNamespace(id=i, chat_id=-1, date=NOW, sender_id=1, message=text)
 
 
+def _history(client, *rounds):
+    """Answer each scheduled-history request with the next list of messages."""
+    rounds = list(rounds)
+
+    async def call(request):
+        if type(request).__name__ == "GetScheduledHistoryRequest":
+            return SimpleNamespace(messages=rounds.pop(0))
+
+    client.side_effect = call
+
+
+def _requests(client):
+    return [c.args[0] for c in client.await_args_list]
+
+
+def test_list_scheduled_newer_id_with_earlier_date(client):
+    # Telegram sorts by date, so ids may rise. All of them must be listed.
+    _history(client, [_msg(7, "later"), _msg(8, "sooner")])
+    out = asyncio.run(server.list_scheduled("@x"))
+    assert [m["id"] for m in out] == [7, 8]
+
+
 def test_list_scheduled(client):
-    client.get_messages.return_value = [_msg(3, "a")]
+    _history(client, [_msg(3, "a")])
     out = asyncio.run(server.list_scheduled("@x"))
     assert out[0]["id"] == 3 and out[0]["scheduled_for"] == "2026-12-26T10:00:00+01:00"
     assert "date" not in out[0]
-    client.get_messages.assert_awaited_once_with("ENT", scheduled=True)
+    (req,) = _requests(client)
+    assert type(req).__name__ == "GetScheduledHistoryRequest" and req.peer == "ENT"
 
 
 def test_cancel_scheduled(client):
-    client.get_messages.side_effect = [[_msg(3), _msg(4)], [_msg(4)]]
+    _history(client, [_msg(4), _msg(3)], [_msg(4)])
     out = asyncio.run(server.cancel_scheduled("@x", [3]))
     assert out == {"cancelled": [3]}
-    req = client.await_args.args[0]
+    req = _requests(client)[1]
     assert type(req).__name__ == "DeleteScheduledMessagesRequest" and req.id == [3]
 
 
 def test_cancel_unknown_id_cancels_nothing(client):
-    client.get_messages.return_value = [_msg(3)]
+    _history(client, [_msg(3)])
     with pytest.raises(server.TelegramMCPError, match="99"):
         asyncio.run(server.cancel_scheduled("@x", [3, 99]))
-    client.assert_not_awaited()
+    assert [type(r).__name__ for r in _requests(client)] == ["GetScheduledHistoryRequest"]
 
 
 def test_cancel_empty_refused(client):
@@ -136,6 +159,6 @@ def test_cancel_empty_refused(client):
 
 
 def test_cancel_that_did_not_work_is_an_error(client):
-    client.get_messages.return_value = [_msg(3)]
+    _history(client, [_msg(3)], [_msg(3)])
     with pytest.raises(server.TelegramMCPError, match="still scheduled"):
         asyncio.run(server.cancel_scheduled("@x", [3]))
