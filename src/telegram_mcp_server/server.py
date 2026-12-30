@@ -22,7 +22,12 @@ from typing import Any, Optional
 
 from fastmcp import FastMCP
 from telethon import TelegramClient
-from telethon.tl.functions.messages import DeleteScheduledMessagesRequest, SearchGlobalRequest
+from telethon.tl.functions.messages import (
+    DeleteScheduledMessagesRequest,
+    GetScheduledHistoryRequest,
+    SearchGlobalRequest,
+)
+from telethon.tl.types import MessageEmpty
 from telethon.tl.types import InputMessagesFilterEmpty, InputPeerEmpty
 
 logging.basicConfig(level=logging.INFO, stream=sys.stderr)
@@ -697,7 +702,10 @@ async def send_file(
 
 
 async def _get_scheduled(client: Any, entity: Any) -> list[Any]:
-    return [m for m in await client.get_messages(entity, scheduled=True) if m is not None]
+    # Not client.get_messages(scheduled=True): it expects descending ids, but
+    # Telegram sorts scheduled messages by date, so it stops too early.
+    result = await client(GetScheduledHistoryRequest(peer=entity, hash=0))
+    return [m for m in result.messages if not isinstance(m, MessageEmpty)]
 
 
 @mcp.tool()
